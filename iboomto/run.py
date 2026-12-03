@@ -28,6 +28,8 @@ def main():
     p.add_argument('--source',choices=['all','ga','gsc','technical','sf','clarity'],default='all')
     p.add_argument('--first-user-channel', choices=GA4_CHANNELS, default='all',
                    help='Filter manual GA4 results by first user default channel group')
+    p.add_argument('--report-granularity', choices=['total', 'daily'], default='total',
+                   help='Choose whole-range totals or daily rows for manual results')
     p.add_argument('--url',default='');p.add_argument('--prefix',default='');p.add_argument('--question',default='');p.add_argument('--force',action='store_true')
     p.add_argument('--output',default='runtime/latest.json')
     args=p.parse_args()
@@ -35,6 +37,8 @@ def main():
     if args.mode=='manual' and (not args.start or not args.end):p.error('manual requires --start and --end')
     if args.mode != 'manual' and args.first_user_channel != 'all':
         p.error('--first-user-channel requires manual mode')
+    if args.mode != 'manual' and args.report_granularity == 'daily':
+        p.error('--report-granularity daily requires manual mode')
     if args.start and args.end and args.start>args.end:p.error('start must not exceed end')
     if args.url and language(args.url) is None:p.error('URL must be an iBoomto content URL')
     if args.prefix and not args.prefix.startswith('/'):p.error('prefix must start with /')
@@ -93,15 +97,17 @@ def main():
     if args.mode=='manual':
         start=date.fromisoformat(args.start);end=date.fromisoformat(args.end)
         length=(end-start).days+1
+        manual_period = 'daily' if args.report_granularity == 'daily' else 'manual'
         for role,rs,re in [('baseline',start-timedelta(days=length),start-timedelta(days=1)),('current',start,end)]:
             if re<LAUNCH:continue
             for prop in props:
                 if args.source in ('all','ga') and args.language in ('all',prop['language']):
                     task('Manual GA4 '+prop['language']+' '+role, lambda prop=prop, rs=rs, re=re: collect_ga(
-                        api, store, prop, rs, re, now, 'manual', args.url, args.prefix, manual=True,
+                        api, store, prop, rs, re, now, manual_period, args.url, args.prefix, manual=True,
                         first_user_channel=args.first_user_channel))
             if args.source in ('all','gsc'):
-                task('Manual GSC '+role,lambda rs=rs,re=re:collect_gsc(api,store,rs,re,'manual',args.language,args.url,args.prefix,True))
+                task('Manual GSC '+role, lambda rs=rs, re=re: collect_gsc(
+                    api, store, rs, re, manual_period, args.language, args.url, args.prefix, manual=True))
     elif args.mode not in ('deep','report-only'):
         if args.mode=='daily':
             if args.source in ('all','ga'):

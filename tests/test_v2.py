@@ -102,6 +102,55 @@ class MigrationTests(unittest.TestCase):
         collect_ga(api,s,{'id':'123','language':'en'},date(2026,9,7),date(2026,9,8),datetime(2026,9,9,tzinfo=timezone.utc))
         self.assertEqual(len(s.read('GA4 Landing Pages')),2)
 
+    def test_manual_daily_and_range_results_coexist_for_both_sources(self):
+        store = MemoryStore()
+        api = Mock()
+        start, end = date(2026, 9, 7), date(2026, 9, 8)
+        url = 'https://www.iboomto.com/tools'
+        api.ga_timezone.return_value = 'UTC'
+
+        def ga(_property, _start, _end, dimensions, metrics, filters):
+            fields = {'landingPage': '/tools', 'sessionDefaultChannelGroup': 'Direct',
+                      'eventName': 'page_view'}
+            dates = [str(start), str(end)] if 'date' in dimensions else [None]
+            self.assertIn('firstUserDefaultChannelGroup',
+                          [item['filter']['fieldName'] for item in filters['andGroup']['expressions']])
+            return [{**{dim: d if dim == 'date' else fields[dim] for dim in dimensions},
+                     **dict.fromkeys(metrics, 4 if d else 7)} for d in dates], {}
+
+        def gsc(first, last, dimensions, _language, _state, *args, **kwargs):
+            if dimensions == ['page'] and not args:
+                return [], {}, False
+            fields = {'page': url, 'query': 'tools'}
+            dates = [str(start), str(end)] if 'date' in dimensions else [None]
+            return [{**{dim: d if dim == 'date' else fields[dim] for dim in dimensions},
+                     'clicks': 3 if d or first == last else 6, 'impressions': 10,
+                     'ctr': 0.3, 'position': 2} for d in dates], {}, False
+
+        api.ga.side_effect = ga
+        api.gsc.side_effect = gsc
+        prop = {'id': '123', 'language': 'en'}
+        now = datetime(2026, 9, 12, tzinfo=timezone.utc)
+        for period in ('manual', 'daily', 'daily'):
+            collect_ga(api, store, prop, start, end, now, period, exact=url, manual=True,
+                       first_user_channel='Organic Search')
+            collect_gsc(api, store, start, end, period, lang='en', exact=url, manual=True)
+
+        rows = store.read('Manual Results')
+        self.assertEqual(len(rows), 21)
+        for source, views, metric, total in (
+            ('GA4', {'Daily', 'Channels', 'Landing Pages', 'Events'}, 'sessions', 7),
+            ('GSC', {'Daily', 'Pages', 'Queries'}, 'clicks', 6),
+        ):
+            for view in views:
+                matching = [r for r in rows if r['source'] == source and r['view'] == view]
+                daily = {(r['start'], r['end']) for r in matching if r['report_granularity'] == 'daily'}
+                self.assertEqual(daily, {(str(start), str(start)), (str(end), str(end))})
+                overall, = [r for r in matching if r['report_granularity'] == 'total']
+                self.assertEqual((overall['start'], overall['end']), (str(start), str(end)))
+                if view == 'Daily':
+                    self.assertEqual(overall[metric], total)
+
     def test_gsc_camelcase_metadata_and_response_aggregation(self):
         s=MemoryStore();api=Mock()
         def gsc(start,end,dims,lang='all',state='final',*args,**kwargs):

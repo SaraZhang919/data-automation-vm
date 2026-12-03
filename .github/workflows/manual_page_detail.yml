@@ -8,6 +8,13 @@ on:
       end_date:
         description: End date YYYY-MM-DD
         required: true
+      report_granularity:
+        description: Report granularity
+        type: choice
+        default: Total for date range
+        options:
+          - Total for date range
+          - By day
       source:
         type: choice
         options: [all, ga, gsc]
@@ -70,6 +77,7 @@ jobs:
           INPUT_MODE: manual
           INPUT_START: ${{ inputs.start_date }}
           INPUT_END: ${{ inputs.end_date }}
+          INPUT_REPORT_GRANULARITY: ${{ inputs.report_granularity == 'By day' && 'daily' || 'total' }}
           INPUT_SOURCE: ${{ inputs.source }}
           INPUT_FIRST_USER_CHANNEL: ${{ inputs.first_user_channel }}
           INPUT_LANGUAGE: ${{ inputs.language }}

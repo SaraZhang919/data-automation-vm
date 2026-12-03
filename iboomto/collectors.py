@@ -111,7 +111,8 @@ def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',ma
         tab='Manual Results' if manual else table('GA4',suffix)
         if manual:
             for r in packed:
-                r.update(view=suffix, first_user_channel=first_user_channel)
+                r.update(view=suffix, first_user_channel=first_user_channel,
+                         report_granularity='daily' if period == 'daily' else 'total')
         def partition(r):
             return str(r.get('property'))==prop['id'] and r.get('period')==period and str(qstart)<=r.get('end','')<=str(end) and r.get('scope')==scoped and (not manual or r.get('view')==suffix)
         save(store,tab,packed,partition,metrics);total+=len(packed)
@@ -298,7 +299,8 @@ def collect_gsc(api,store,start,end,period='daily',lang='all',exact='',prefix=''
                             'final_through':through,'first_incomplete_date':incomplete or '','collected_at':stamp(),'aggregation':'byPage','data_state':'final'})
             tab='Manual Results' if manual else table('GSC',suffix)
             if manual:
-                for r in packed:r['view']=suffix
+                for r in packed:
+                    r.update(view=suffix, report_granularity='daily' if period == 'daily' else 'total')
             old={r.get('id'):r for r in store.read(tab)}
             for i,r in enumerate(packed):
                 if old.get(r['id'],{}).get('quality')=='final' and r['quality']=='provisional':packed[i]=old[r['id']]
