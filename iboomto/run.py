@@ -8,7 +8,7 @@ from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .core import DATA_ID,LAUNCH,SITE,LANGS,digest,stamp,load_local_env,parse_properties,daily_window,previous_week,previous_month,language
-from .core import GA4_CHANNELS
+from .core import parse_ga4_channels
 from .storage import google_session,Sheets
 from .analytics import Analytics,collect_ga,collect_gsc,collect_business_events,collect_ai_traffic
 from .technical import PublicSite,sitemap_collect,check_pages,sf_import,clarity_collect
@@ -26,8 +26,8 @@ def main():
     p.add_argument('--env-file');p.add_argument('--write',action='store_true');p.add_argument('--no-ai',action='store_true')
     p.add_argument('--start');p.add_argument('--end');p.add_argument('--language',choices=['all',*LANGS],default='all')
     p.add_argument('--source',choices=['all','ga','gsc','technical','sf','clarity'],default='all')
-    p.add_argument('--first-user-channel', choices=GA4_CHANNELS, default='all',
-                   help='Filter manual GA4 results by first user default channel group')
+    p.add_argument('--first-user-channel', default='all',
+                   help='Filter manual GA4 results by a comma-separated list of first-user channels')
     p.add_argument('--report-granularity', choices=['total', 'daily'], default='total',
                    help='Choose whole-range totals or daily rows for manual results')
     p.add_argument('--url',default='');p.add_argument('--prefix',default='');p.add_argument('--question',default='');p.add_argument('--force',action='store_true')
@@ -35,7 +35,11 @@ def main():
     args=p.parse_args()
     if args.env_file:load_local_env(args.env_file)
     if args.mode=='manual' and (not args.start or not args.end):p.error('manual requires --start and --end')
-    if args.mode != 'manual' and args.first_user_channel != 'all':
+    try:
+        channels = parse_ga4_channels(args.first_user_channel)
+    except ValueError as exc:
+        p.error(str(exc))
+    if args.mode != 'manual' and channels:
         p.error('--first-user-channel requires manual mode')
     if args.mode != 'manual' and args.report_granularity == 'daily':
         p.error('--report-granularity daily requires manual mode')

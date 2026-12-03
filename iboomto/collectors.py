@@ -2,7 +2,7 @@
 import json
 from datetime import date, timedelta
 from urllib.parse import urlsplit
-from .core import SITE, LANGS, LAUNCH, days, digest, stamp, language
+from .core import SITE, LANGS, LAUNCH, days, digest, stamp, language, parse_ga4_channels
 from .pages import registry, page_fields, pure_url, selected_pages, TOP_PAGES, TOP_QUERIES
 
 HOST='www.iboomto.com'
@@ -47,14 +47,21 @@ def save(store,tab,packed,partition,metrics):
 def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',manual=False,*,first_user_channel='all'):
     from .analytics import ga_filter,ga_quality,GA_METRICS
     if end<LAUNCH:return {'rows':0,'status':'prelaunch'}
+    channels = parse_ga4_channels(first_user_channel)
+    channel_label = ', '.join(channels) or 'all'
     tz=api.ga_timezone(prop['id']);qstart=max(start,LAUNCH);pages=registry(store);lg=prop['language']
-    scoped=scope(exact,prefix,True,first_user_channel);total=0
+    scoped=scope(exact,prefix,True,channel_label);total=0
 
     def channel_filtered(filters):
-        if first_user_channel != 'all':
-            filters['andGroup']['expressions'].append({'filter': {
-                'fieldName': 'firstUserDefaultChannelGroup', 'stringFilter': {
-                    'matchType': 'EXACT', 'value': first_user_channel, 'caseSensitive': True}}})
+        if not channels:
+            return filters
+        channel_filter = {'fieldName': 'firstUserDefaultChannelGroup'}
+        if len(channels) == 1:
+            channel_filter['stringFilter'] = {
+                'matchType': 'EXACT', 'value': channels[0], 'caseSensitive': True}
+        else:
+            channel_filter['inListFilter'] = {'values': list(channels), 'caseSensitive': True}
+        filters['andGroup']['expressions'].append({'filter': channel_filter})
         return filters
 
     specs=[('Daily',[],GA_METRICS),('Channels',['sessionDefaultChannelGroup'],GA_METRICS),
@@ -65,7 +72,7 @@ def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',ma
         if suffix=='Landing Pages':
             def top(rs,re):
                 if re<LAUNCH:return []
-                if first_user_channel == 'all':
+                if not channels:
                     f=append_filter(ga_filter(),'sessionDefaultChannelGroup',['Organic Search'])
                 else:
                     f=channel_filtered(ga_filter(prefix=prefix))
@@ -111,7 +118,7 @@ def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',ma
         tab='Manual Results' if manual else table('GA4',suffix)
         if manual:
             for r in packed:
-                r.update(view=suffix, first_user_channel=first_user_channel,
+                r.update(view=suffix, first_user_channel=channel_label,
                          report_granularity='daily' if period == 'daily' else 'total')
         def partition(r):
             return str(r.get('property'))==prop['id'] and r.get('period')==period and str(qstart)<=r.get('end','')<=str(end) and r.get('scope')==scoped and (not manual or r.get('view')==suffix)

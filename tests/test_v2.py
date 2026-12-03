@@ -2,6 +2,7 @@ import unittest,json
 from unittest.mock import Mock,patch
 from datetime import date,datetime,timezone
 from test_monitor import MemoryStore
+from iboomto.core import parse_ga4_channels
 from iboomto.pages import registry,selected_pages,page_fields
 from iboomto.analytics import collect_ga,collect_gsc,collect_business_events,ga_filter
 from iboomto.reporting import initialise_config,generate_report,metric_findings
@@ -62,7 +63,8 @@ class MigrationTests(unittest.TestCase):
         day = date(2026, 9, 7)
         now = datetime(2026, 9, 10, tzinfo=timezone.utc)
         url = 'https://www.iboomto.com/tools'
-        for channel in ('all', 'Organic Search', 'Referral', 'Organic Search'):
+        for channel in ('all', 'Organic Search', 'Referral', 'Organic Search',
+                        'Organic Search, Referral', 'referral, Organic Search, Referral'):
             api.ga.reset_mock()
             collect_ga(api, store, prop, day, day, now, 'manual', exact=url, manual=True,
                        first_user_channel=channel)
@@ -78,20 +80,33 @@ class MigrationTests(unittest.TestCase):
                     self.assertEqual(filters['pageLocation']['stringFilter']['value'], url)
                 if channel == 'all':
                     self.assertNotIn('firstUserDefaultChannelGroup', filters)
+                elif ',' in channel:
+                    self.assertEqual(filters['firstUserDefaultChannelGroup']['inListFilter'],
+                                     {'values': ['Organic Search', 'Referral'], 'caseSensitive': True})
                 else:
                     self.assertEqual(filters['firstUserDefaultChannelGroup']['stringFilter'],
                                      {'matchType': 'EXACT', 'value': channel, 'caseSensitive': True})
 
         rows = store.read('Manual Results')
-        self.assertEqual(len(rows), 12)
-        self.assertEqual(len({row['id'] for row in rows}), 12)
-        for channel in ('all', 'Organic Search', 'Referral'):
+        self.assertEqual(len(rows), 16)
+        self.assertEqual(len({row['id'] for row in rows}), 16)
+        for channel in ('all', 'Organic Search', 'Referral', 'Organic Search, Referral'):
             scoped = [row for row in rows if row['first_user_channel'] == channel]
             self.assertEqual({row['view'] for row in scoped}, {'Daily', 'Channels', 'Landing Pages', 'Events'})
             landing = next(row for row in scoped if row['view'] == 'Landing Pages')
             self.assertEqual(landing['data_status'], 'no_data_returned')
             session = next(row for row in scoped if row['view'] == 'Channels')
             self.assertEqual(session['channel'], 'Direct')
+
+    def test_parse_ga4_channels_validates_and_normalizes_the_selection(self):
+        self.assertEqual(parse_ga4_channels(' ALL '), ())
+        self.assertEqual(parse_ga4_channels(''), ())
+        self.assertEqual(parse_ga4_channels(' referral , organic search, Referral '),
+                         ('Organic Search', 'Referral'))
+        with self.assertRaisesRegex(ValueError, 'Use all by itself'):
+            parse_ga4_channels('all, Referral')
+        with self.assertRaisesRegex(ValueError, 'Unknown GA4 channel: referal'):
+            parse_ga4_channels('Organic Search, Referal')
 
     def test_missing_page_rows_are_not_zero(self):
         s=MemoryStore();s.set('Page name - manual management',[{'Urls':'https://www.iboomto.com/essential-tools/a/b','Lan':'EN'}])

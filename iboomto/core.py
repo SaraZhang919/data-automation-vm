@@ -22,6 +22,19 @@ MODEL = "gpt-5.6-sol"
 PROMPT_VERSION = "iboomto-2026-09-v5"
 RULE_VERSION = "launch-v1"
 
+def parse_ga4_channels(value):
+    requested = {part.strip().casefold() for part in value.split(',') if part.strip()}
+    if not requested or requested == {'all'}:
+        return ()
+    if 'all' in requested:
+        raise ValueError('Use all by itself or enter specific channels separated by commas.')
+    channels = tuple(channel for channel in GA4_CHANNELS if channel.casefold() in requested)
+    unknown = requested - {channel.casefold() for channel in channels}
+    if unknown:
+        raise ValueError(f"Unknown GA4 channel: {', '.join(sorted(unknown))}. "
+                         f"Valid channels: {', '.join(GA4_CHANNELS[1:])}.")
+    return channels
+
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
