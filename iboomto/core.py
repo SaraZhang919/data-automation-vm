@@ -13,6 +13,11 @@ DATA_ID = "1Iw07GRTmwK4GoE3zPpGYG-rdneBHchYIb6-s-knFLvs"
 SF_FOLDER = "1QKOgh4aFtVM1CQqaqdwlVSklq8s4LiND"
 PARENT_FOLDER = "1Gqfn-YHyK5v7JimX-EZHHxYcICeRhc_C"
 LANGS = ("en", "ar", "ja", "zh-tw", "es", "de", "fr", "it", "pt")
+GA4_CHANNELS = ('all', 'Organic Search', 'Direct', 'Referral', 'Organic Social',
+                'Paid Search', 'Paid Social', 'Email', 'AI Assistant', 'Unassigned',
+                'Cross-network', 'Display', 'Affiliates', 'Organic Shopping', 'Organic Video',
+                'Paid Shopping', 'Paid Video', 'Paid Other', 'Audio', 'SMS',
+                'Mobile Push Notifications', '(not set)')
 MODEL = "gpt-5.6-sol"
 PROMPT_VERSION = "iboomto-2026-09-v5"
 RULE_VERSION = "launch-v1"

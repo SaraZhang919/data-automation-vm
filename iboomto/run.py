@@ -8,6 +8,7 @@ from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .core import DATA_ID,LAUNCH,SITE,LANGS,digest,stamp,load_local_env,parse_properties,daily_window,previous_week,previous_month,language
+from .core import GA4_CHANNELS
 from .storage import google_session,Sheets
 from .analytics import Analytics,collect_ga,collect_gsc,collect_business_events,collect_ai_traffic
 from .technical import PublicSite,sitemap_collect,check_pages,sf_import,clarity_collect
@@ -25,11 +26,15 @@ def main():
     p.add_argument('--env-file');p.add_argument('--write',action='store_true');p.add_argument('--no-ai',action='store_true')
     p.add_argument('--start');p.add_argument('--end');p.add_argument('--language',choices=['all',*LANGS],default='all')
     p.add_argument('--source',choices=['all','ga','gsc','technical','sf','clarity'],default='all')
+    p.add_argument('--first-user-channel', choices=GA4_CHANNELS, default='all',
+                   help='Filter manual GA4 results by first user default channel group')
     p.add_argument('--url',default='');p.add_argument('--prefix',default='');p.add_argument('--question',default='');p.add_argument('--force',action='store_true')
     p.add_argument('--output',default='runtime/latest.json')
     args=p.parse_args()
     if args.env_file:load_local_env(args.env_file)
     if args.mode=='manual' and (not args.start or not args.end):p.error('manual requires --start and --end')
+    if args.mode != 'manual' and args.first_user_channel != 'all':
+        p.error('--first-user-channel requires manual mode')
     if args.start and args.end and args.start>args.end:p.error('start must not exceed end')
     if args.url and language(args.url) is None:p.error('URL must be an iBoomto content URL')
     if args.prefix and not args.prefix.startswith('/'):p.error('prefix must start with /')
@@ -92,7 +97,9 @@ def main():
             if re<LAUNCH:continue
             for prop in props:
                 if args.source in ('all','ga') and args.language in ('all',prop['language']):
-                    task('Manual GA4 '+prop['language']+' '+role,lambda prop=prop,rs=rs,re=re:collect_ga(api,store,prop,rs,re,now,'manual',args.url,args.prefix,True))
+                    task('Manual GA4 '+prop['language']+' '+role, lambda prop=prop, rs=rs, re=re: collect_ga(
+                        api, store, prop, rs, re, now, 'manual', args.url, args.prefix, manual=True,
+                        first_user_channel=args.first_user_channel))
             if args.source in ('all','gsc'):
                 task('Manual GSC '+role,lambda rs=rs,re=re:collect_gsc(api,store,rs,re,'manual',args.language,args.url,args.prefix,True))
     elif args.mode not in ('deep','report-only'):

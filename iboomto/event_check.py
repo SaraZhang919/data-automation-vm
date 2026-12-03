@@ -10,6 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .core import DATA_ID, LANGS, LAUNCH, digest, load_local_env, parse_properties, stamp
+from .core import GA4_CHANNELS as CHANNELS
 
 VERSION = 'event-check-v1'
 SUMMARY = 'Event Check Summary'
@@ -17,11 +18,6 @@ VIEWS = {SUMMARY: None, 'Event Check Landing Pages': 'landingPage',
          'Event Check Event Pages': 'pageLocation'}
 PAGE_FIELDS = {'landingPage': 'landing_page', 'pageLocation': 'event_page'}
 METRICS = ['eventCount', 'activeUsers', 'sessions', 'eventsPerSession']
-CHANNELS = ('all', 'Organic Search', 'Direct', 'Referral', 'Organic Social',
-            'Paid Search', 'Paid Social', 'Email', 'AI Assistant', 'Unassigned',
-            'Cross-network', 'Display', 'Affiliates', 'Organic Shopping', 'Organic Video',
-            'Paid Shopping', 'Paid Video', 'Paid Other', 'Audio', 'SMS',
-            'Mobile Push Notifications', '(not set)')
 HEADERS = ['event_name', 'eventCount', 'start', 'end', 'language', 'channel', 'activeUsers',
            'sessions', 'eventsPerSession', 'data_status', 'quality', 'timezone',
            'aggregation_note', 'collected_at', 'run_id', 'event_match', 'event_filter',

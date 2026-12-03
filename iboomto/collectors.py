@@ -11,8 +11,13 @@ SCOPE_VERSION='production-host-v2'
 def day(value):
     return date.fromisoformat(str(value))
 
-def scope(exact='',prefix='',ga=False):
-    return json.dumps({'exact':exact,'prefix':prefix,**({'hostname':HOST,'match':'EXACT','version':SCOPE_VERSION} if ga else {})},sort_keys=True)
+def scope(exact='',prefix='',ga=False,first_user_channel='all'):
+    fields = {'exact': exact, 'prefix': prefix}
+    if ga:
+        fields.update(hostname=HOST, match='EXACT', version=SCOPE_VERSION)
+    if first_user_channel != 'all':
+        fields['first_user_channel'] = first_user_channel
+    return json.dumps(fields, sort_keys=True)
 
 def table(source,suffix):
     return source+' '+('Site' if suffix=='Daily' else suffix)
@@ -39,32 +44,43 @@ def save(store,tab,packed,partition,metrics):
     store.upsert('Data Revisions',revisions)
     store.upsert(tab,packed,replace_where=partition)
 
-def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',manual=False):
+def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',manual=False,*,first_user_channel='all'):
     from .analytics import ga_filter,ga_quality,GA_METRICS
     if end<LAUNCH:return {'rows':0,'status':'prelaunch'}
     tz=api.ga_timezone(prop['id']);qstart=max(start,LAUNCH);pages=registry(store);lg=prop['language']
-    scoped=scope(exact,prefix,True);total=0
+    scoped=scope(exact,prefix,True,first_user_channel);total=0
+
+    def channel_filtered(filters):
+        if first_user_channel != 'all':
+            filters['andGroup']['expressions'].append({'filter': {
+                'fieldName': 'firstUserDefaultChannelGroup', 'stringFilter': {
+                    'matchType': 'EXACT', 'value': first_user_channel, 'caseSensitive': True}}})
+        return filters
+
     specs=[('Daily',[],GA_METRICS),('Channels',['sessionDefaultChannelGroup'],GA_METRICS),
            ('Landing Pages',['landingPage'],['sessions','activeUsers','totalUsers','engagementRate','keyEvents']),
            ('Events',['eventName'],['eventCount','totalUsers'])]
     for suffix,dims,metrics in specs:
-        filters=ga_filter(exact,prefix);selected={}
+        filters=channel_filtered(ga_filter(exact,prefix));selected={}
         if suffix=='Landing Pages':
-            # Rank a bounded organic landing-page pool, then fetch all-channel metrics for it.
             def top(rs,re):
                 if re<LAUNCH:return []
-                f=append_filter(ga_filter(),'sessionDefaultChannelGroup',['Organic Search'])
+                if first_user_channel == 'all':
+                    f=append_filter(ga_filter(),'sessionDefaultChannelGroup',['Organic Search'])
+                else:
+                    f=channel_filtered(ga_filter(prefix=prefix))
                 ranked,_=api.ga(prop['id'],max(LAUNCH,rs),re,['landingPage'],['activeUsers'],f,limit=TOP_PAGES,order='activeUsers')
                 return [SITE+r['landingPage'] for r in ranked if r['landingPage'].startswith('/')]
-            ps,pe=previous_range(start,end,period)
-            selected=selected_pages(top(qstart,end),pages,lg,top(ps,pe) if period!='daily' else ())
-            if exact:selected={pure_url(exact):'manual_query'}
+            if exact:
+                selected={pure_url(exact):'manual_query'}
+            else:
+                ps,pe=previous_range(start,end,period)
+                selected=selected_pages(top(qstart,end),pages,lg,top(ps,pe) if period!='daily' else ())
             if prefix:selected={u:v for u,v in selected.items() if urlsplit(u).path.startswith(prefix)}
-            filters=ga_filter()
             rows=[];meta={}
             paths=[urlsplit(u).path for u in selected]
             for offset in range(0,len(paths),100):
-                f=append_filter(ga_filter(),'landingPage',paths[offset:offset+100])
+                f=channel_filtered(append_filter(ga_filter(),'landingPage',paths[offset:offset+100]))
                 batch,meta=api.ga(prop['id'],qstart,end,(['date'] if period=='daily' else [])+dims,metrics,f)
                 rows+=batch
         else:
@@ -94,7 +110,8 @@ def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',ma
                         'dimensions':json.dumps(dim,sort_keys=True),**page_fields(u,pages),'selection_reason':reason,'collected_at':stamp()})
         tab='Manual Results' if manual else table('GA4',suffix)
         if manual:
-            for r in packed:r['view']=suffix
+            for r in packed:
+                r.update(view=suffix, first_user_channel=first_user_channel)
         def partition(r):
             return str(r.get('property'))==prop['id'] and r.get('period')==period and str(qstart)<=r.get('end','')<=str(end) and r.get('scope')==scoped and (not manual or r.get('view')==suffix)
         save(store,tab,packed,partition,metrics);total+=len(packed)

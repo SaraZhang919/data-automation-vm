@@ -46,6 +46,53 @@ class MigrationTests(unittest.TestCase):
         f=ga_filter()['andGroup']['expressions'][0]['filter']
         self.assertEqual(f,{'fieldName':'hostName','stringFilter':{'matchType':'EXACT','value':'www.iboomto.com'}})
 
+    def test_manual_first_user_channel_filters_all_ga_views_and_preserves_other_runs(self):
+        store = MemoryStore()
+        api = Mock()
+        api.ga_timezone.return_value = 'UTC'
+
+        def report(_property, _start, _end, dimensions, _metrics, _filters):
+            values = {'sessionDefaultChannelGroup': 'Direct', 'eventName': 'page_view'}
+            if dimensions == ['landingPage']:
+                return [], {}
+            return [{**{dim: values[dim] for dim in dimensions}, 'sessions': 5}], {}
+
+        api.ga.side_effect = report
+        prop = {'id': '123', 'language': 'en'}
+        day = date(2026, 9, 7)
+        now = datetime(2026, 9, 10, tzinfo=timezone.utc)
+        url = 'https://www.iboomto.com/tools'
+        for channel in ('all', 'Organic Search', 'Referral', 'Organic Search'):
+            api.ga.reset_mock()
+            collect_ga(api, store, prop, day, day, now, 'manual', exact=url, manual=True,
+                       first_user_channel=channel)
+            self.assertEqual(api.ga.call_count, 4)
+            for request in api.ga.call_args_list:
+                dimensions = request.args[3]
+                filters = {item['filter']['fieldName']: item['filter']
+                           for item in request.args[5]['andGroup']['expressions']}
+                self.assertEqual(filters['hostName']['stringFilter']['value'], 'www.iboomto.com')
+                if dimensions == ['landingPage']:
+                    self.assertEqual(filters['landingPage']['inListFilter']['values'], ['/tools'])
+                else:
+                    self.assertEqual(filters['pageLocation']['stringFilter']['value'], url)
+                if channel == 'all':
+                    self.assertNotIn('firstUserDefaultChannelGroup', filters)
+                else:
+                    self.assertEqual(filters['firstUserDefaultChannelGroup']['stringFilter'],
+                                     {'matchType': 'EXACT', 'value': channel, 'caseSensitive': True})
+
+        rows = store.read('Manual Results')
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(len({row['id'] for row in rows}), 12)
+        for channel in ('all', 'Organic Search', 'Referral'):
+            scoped = [row for row in rows if row['first_user_channel'] == channel]
+            self.assertEqual({row['view'] for row in scoped}, {'Daily', 'Channels', 'Landing Pages', 'Events'})
+            landing = next(row for row in scoped if row['view'] == 'Landing Pages')
+            self.assertEqual(landing['data_status'], 'no_data_returned')
+            session = next(row for row in scoped if row['view'] == 'Channels')
+            self.assertEqual(session['channel'], 'Direct')
+
     def test_missing_page_rows_are_not_zero(self):
         s=MemoryStore();s.set('Page name - manual management',[{'Urls':'https://www.iboomto.com/essential-tools/a/b','Lan':'EN'}])
         api=Mock();api.ga_timezone.return_value='UTC';api.ga.return_value=([],{})
