@@ -1,11 +1,13 @@
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 from .core import DATA_ID,LAUNCH,SITE,LANGS,digest,stamp,load_local_env,parse_properties,daily_window,previous_week,previous_month,language
 from .core import parse_ga4_channels
@@ -20,6 +22,17 @@ from .inspection_history import merge_observation, seed_observations
 from .inspection_execution import inspect_one as inspect_observation, provenance
 from .referral import collect_referral
 
+def parse_manual_page_urls(value):
+    # Split before the next complete link so commas inside URLs are preserved.
+    parts = re.split(r'[\r\n]+|,\s*(?=https?://)', value, flags=re.IGNORECASE)
+    urls = list(dict.fromkeys(part.strip() for part in parts if part.strip()))
+    for index, url in enumerate(urls, 1):
+        parsed = urlsplit(url)
+        if (parsed.scheme not in ('http', 'https') or not parsed.netloc
+                or any(char.isspace() for char in url) or language(url) is None):
+            raise ValueError(f'URL {index} must be a full iBoomto content URL.')
+    return urls
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--mode',choices=['daily','weekly-preview','monthly','manual','deep','report-only'],default='daily')
@@ -30,7 +43,8 @@ def main():
                    help='Filter manual GA4 results by a comma-separated list of first-user channels')
     p.add_argument('--report-granularity', choices=['total', 'daily'], default='total',
                    help='Choose whole-range totals or daily rows for manual results')
-    p.add_argument('--url',default='');p.add_argument('--prefix',default='');p.add_argument('--question',default='');p.add_argument('--force',action='store_true')
+    p.add_argument('--url', default='', help='Exact URL, or comma-separated URLs in manual mode')
+    p.add_argument('--prefix',default='');p.add_argument('--question',default='');p.add_argument('--force',action='store_true')
     p.add_argument('--output',default='runtime/latest.json')
     args=p.parse_args()
     if args.env_file:load_local_env(args.env_file)
@@ -44,10 +58,14 @@ def main():
     if args.mode != 'manual' and args.report_granularity == 'daily':
         p.error('--report-granularity daily requires manual mode')
     if args.start and args.end and args.start>args.end:p.error('start must not exceed end')
-    if args.url and language(args.url) is None:p.error('URL must be an iBoomto content URL')
+    if args.mode == 'manual':
+        try:
+            manual_urls = parse_manual_page_urls(args.url)
+        except ValueError as exc:
+            p.error(str(exc))
+    elif args.url and language(args.url) is None:
+        p.error('URL must be an iBoomto content URL')
     if args.prefix and not args.prefix.startswith('/'):p.error('prefix must start with /')
-    if args.mode=='manual' and args.language=='all' and (args.url or args.prefix):
-        args.language=language(args.url or args.prefix)
     if args.no_ai:os.environ.pop('OPENAI_API_KEY',None)
     now=datetime.now(timezone.utc);today=now.astimezone(ZoneInfo('Asia/Tokyo')).date()
     run_id=os.environ.get('GITHUB_RUN_ID',digest([stamp(),args.mode]));statuses=[];findings=[];checked=set();refreshed_periods=set()
@@ -102,16 +120,26 @@ def main():
         start=date.fromisoformat(args.start);end=date.fromisoformat(args.end)
         length=(end-start).days+1
         manual_period = 'daily' if args.report_granularity == 'daily' else 'manual'
-        for role,rs,re in [('baseline',start-timedelta(days=length),start-timedelta(days=1)),('current',start,end)]:
-            if re<LAUNCH:continue
-            for prop in props:
-                if args.source in ('all','ga') and args.language in ('all',prop['language']):
-                    task('Manual GA4 '+prop['language']+' '+role, lambda prop=prop, rs=rs, re=re: collect_ga(
-                        api, store, prop, rs, re, now, manual_period, args.url, args.prefix, manual=True,
-                        first_user_channel=args.first_user_channel))
-            if args.source in ('all','gsc'):
-                task('Manual GSC '+role, lambda rs=rs, re=re: collect_gsc(
-                    api, store, rs, re, manual_period, args.language, args.url, args.prefix, manual=True))
+        ranges = [('baseline', start-timedelta(days=length), start-timedelta(days=1)), ('current', start, end)]
+        for index, exact in enumerate(manual_urls or [''], 1):
+            selected_language = args.language
+            if selected_language == 'all' and (exact or args.prefix):
+                selected_language = language(exact or args.prefix)
+            label = f' [URL {index}]' if len(manual_urls) > 1 else ''
+            for role, first, last in ranges:
+                if last < LAUNCH:
+                    continue
+                if args.source in ('all', 'ga'):
+                    for prop in props:
+                        if selected_language in ('all', prop['language']):
+                            task(f"Manual GA4 {prop['language']} {role}{label}",
+                                 lambda prop=prop, first=first, last=last, exact=exact: collect_ga(
+                                     api, store, prop, first, last, now, manual_period, exact, args.prefix,
+                                     manual=True, first_user_channel=args.first_user_channel))
+                if args.source in ('all', 'gsc'):
+                    task(f'Manual GSC {role}{label}',
+                         lambda first=first, last=last, exact=exact, lang=selected_language: collect_gsc(
+                             api, store, first, last, manual_period, lang, exact, args.prefix, manual=True))
     elif args.mode not in ('deep','report-only'):
         if args.mode=='daily':
             if args.source in ('all','ga'):

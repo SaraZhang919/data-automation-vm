@@ -118,7 +118,7 @@ def collect_ga(api,store,prop,start,end,now,period='daily',exact='',prefix='',ma
         tab='Manual Results' if manual else table('GA4',suffix)
         if manual:
             for r in packed:
-                r.update(view=suffix, first_user_channel=channel_label,
+                r.update(view=suffix, requested_url=exact, first_user_channel=channel_label,
                          report_granularity='daily' if period == 'daily' else 'total')
         def partition(r):
             return str(r.get('property'))==prop['id'] and r.get('period')==period and str(qstart)<=r.get('end','')<=str(end) and r.get('scope')==scoped and (not manual or r.get('view')==suffix)
@@ -262,9 +262,11 @@ def collect_gsc(api,store,start,end,period='daily',lang='all',exact='',prefix=''
                     if re<LAUNCH:return []
                     ranked,_,_=api.gsc(max(LAUNCH,rs),re,['page'],lg,state,limit=TOP_PAGES)
                     return [r['page'] for r in ranked]
-                ps,pe=previous_range(start,end,period)
-                selected=selected_pages(top(qstart,end),pages,lg,top(ps,pe) if period!='daily' else ())
-                if exact:selected={pure_url(exact):'manual_query'}
+                if exact:
+                    selected={pure_url(exact):'manual_query'}
+                else:
+                    ps,pe=previous_range(start,end,period)
+                    selected=selected_pages(top(qstart,end),pages,lg,top(ps,pe) if period!='daily' else ())
                 if prefix:selected={u:v for u,v in selected.items() if urlsplit(u).path.startswith(prefix)}
                 for u in selected:
                     batch,info,cap=api.gsc(qstart,end,dims,lg,state,u);rows+=batch;capped|=cap
@@ -307,7 +309,8 @@ def collect_gsc(api,store,start,end,period='daily',lang='all',exact='',prefix=''
             tab='Manual Results' if manual else table('GSC',suffix)
             if manual:
                 for r in packed:
-                    r.update(view=suffix, report_granularity='daily' if period == 'daily' else 'total')
+                    r.update(view=suffix, requested_url=exact,
+                             report_granularity='daily' if period == 'daily' else 'total')
             old={r.get('id'):r for r in store.read(tab)}
             for i,r in enumerate(packed):
                 if old.get(r['id'],{}).get('quality')=='final' and r['quality']=='provisional':packed[i]=old[r['id']]

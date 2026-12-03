@@ -1,3 +1,6 @@
+import atexit
+import os
+import runpy
 import unittest,json
 from unittest.mock import Mock,patch
 from datetime import date,datetime,timezone
@@ -8,6 +11,7 @@ from iboomto.analytics import collect_ga,collect_gsc,collect_business_events,ga_
 from iboomto.reporting import initialise_config,generate_report,metric_findings
 from iboomto.maintenance import maintain,expired
 from iboomto.technical import sitemap_collect
+from iboomto import run
 
 class MigrationTests(unittest.TestCase):
     def test_daily_query_ranking_uses_query_only_then_restores_date(self):
@@ -108,6 +112,33 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown GA4 channel: referal'):
             parse_ga4_channels('Organic Search, Referal')
 
+    def test_manual_dispatch_routes_each_url_to_its_language_and_both_periods(self):
+        en_url = 'https://www.iboomto.com/tools?a=one,two'
+        es_url = 'https://www.iboomto.com/es/tools'
+        props = [{'id': '123', 'language': 'en'}, {'id': '456', 'language': 'es'}]
+        env = {'INPUT_MODE': 'manual', 'INPUT_START': '2026-09-09', 'INPUT_END': '2026-09-10',
+               'INPUT_URL': f'{en_url}, {es_url}, {en_url}', 'INPUT_REPORT_GRANULARITY': 'daily',
+               'INPUT_FIRST_USER_CHANNEL': 'Referral, Direct', 'INPUT_PREFIX': '/'}
+        with (patch.dict(os.environ, env, clear=True), patch.object(atexit, 'register'),
+              patch.object(run, 'Path'), patch.object(run, 'google_session'),
+              patch.object(run, 'Sheets', return_value=Mock(cache={})), patch.object(run, 'Analytics'),
+              patch.object(run, 'initialise_config'), patch.object(run, 'parse_properties', return_value=props),
+              patch.object(run, 'collect_ga', return_value={}) as ga,
+              patch.object(run, 'collect_gsc', return_value={}) as gsc):
+            runpy.run_module('iboomto.dispatch', run_name='__main__')
+
+        dates = [(date(2026, 9, 7), date(2026, 9, 8)), (date(2026, 9, 9), date(2026, 9, 10))]
+        self.assertEqual([(c.args[2]['language'], c.args[3:5], c.args[6:9]) for c in ga.call_args_list],
+                         [(lang, window, ('daily', url, '/'))
+                          for lang, url in [('en', en_url), ('es', es_url)] for window in dates])
+        self.assertTrue(all(c.kwargs == {'manual': True, 'first_user_channel': 'Referral, Direct'}
+                            for c in ga.call_args_list))
+        self.assertEqual([c.args[2:8] for c in gsc.call_args_list],
+                         [(*window, 'daily', lang, url, '/')
+                          for lang, url in [('en', en_url), ('es', es_url)] for window in dates])
+        with self.assertRaisesRegex(ValueError, 'URL 2 must be a full iBoomto content URL'):
+            run.parse_manual_page_urls(f'{en_url}, https://example.com/tools')
+
     def test_missing_page_rows_are_not_zero(self):
         s=MemoryStore();s.set('Page name - manual management',[{'Urls':'https://www.iboomto.com/essential-tools/a/b','Lan':'EN'}])
         api=Mock();api.ga_timezone.return_value='UTC';api.ga.return_value=([],{})
@@ -121,12 +152,15 @@ class MigrationTests(unittest.TestCase):
         store = MemoryStore()
         api = Mock()
         start, end = date(2026, 9, 7), date(2026, 9, 8)
-        url = 'https://www.iboomto.com/tools'
+        urls = ('https://www.iboomto.com/tools', 'https://www.iboomto.com/other')
         api.ga_timezone.return_value = 'UTC'
 
         def ga(_property, _start, _end, dimensions, metrics, filters):
-            fields = {'landingPage': '/tools', 'sessionDefaultChannelGroup': 'Direct',
-                      'eventName': 'page_view'}
+            fields = {'sessionDefaultChannelGroup': 'Direct', 'eventName': 'page_view'}
+            if 'landingPage' in dimensions:
+                fields['landingPage'] = next(item['filter']['inListFilter']['values'][0]
+                                             for item in filters['andGroup']['expressions']
+                                             if item['filter']['fieldName'] == 'landingPage')
             dates = [str(start), str(end)] if 'date' in dimensions else [None]
             self.assertIn('firstUserDefaultChannelGroup',
                           [item['filter']['fieldName'] for item in filters['andGroup']['expressions']])
@@ -134,9 +168,7 @@ class MigrationTests(unittest.TestCase):
                      **dict.fromkeys(metrics, 4 if d else 7)} for d in dates], {}
 
         def gsc(first, last, dimensions, _language, _state, *args, **kwargs):
-            if dimensions == ['page'] and not args:
-                return [], {}, False
-            fields = {'page': url, 'query': 'tools'}
+            fields = {'page': args[0] if args else urls[0], 'query': 'tools'}
             dates = [str(start), str(end)] if 'date' in dimensions else [None]
             return [{**{dim: d if dim == 'date' else fields[dim] for dim in dimensions},
                      'clicks': 3 if d or first == last else 6, 'impressions': 10,
@@ -147,24 +179,26 @@ class MigrationTests(unittest.TestCase):
         prop = {'id': '123', 'language': 'en'}
         now = datetime(2026, 9, 12, tzinfo=timezone.utc)
         for period in ('manual', 'daily', 'daily'):
-            collect_ga(api, store, prop, start, end, now, period, exact=url, manual=True,
-                       first_user_channel='Organic Search')
-            collect_gsc(api, store, start, end, period, lang='en', exact=url, manual=True)
+            for url in urls:
+                collect_ga(api, store, prop, start, end, now, period, exact=url, manual=True,
+                           first_user_channel='Organic Search')
+                collect_gsc(api, store, start, end, period, lang='en', exact=url, manual=True)
 
         rows = store.read('Manual Results')
-        self.assertEqual(len(rows), 21)
-        for source, views, metric, total in (
-            ('GA4', {'Daily', 'Channels', 'Landing Pages', 'Events'}, 'sessions', 7),
-            ('GSC', {'Daily', 'Pages', 'Queries'}, 'clicks', 6),
-        ):
-            for view in views:
-                matching = [r for r in rows if r['source'] == source and r['view'] == view]
-                daily = {(r['start'], r['end']) for r in matching if r['report_granularity'] == 'daily'}
-                self.assertEqual(daily, {(str(start), str(start)), (str(end), str(end))})
-                overall, = [r for r in matching if r['report_granularity'] == 'total']
-                self.assertEqual((overall['start'], overall['end']), (str(start), str(end)))
-                if view == 'Daily':
-                    self.assertEqual(overall[metric], total)
+        self.assertEqual(len(rows), 42)
+        for url in urls:
+            for source, views, metric, total in (
+                ('GA4', {'Daily', 'Channels', 'Landing Pages', 'Events'}, 'sessions', 7),
+                ('GSC', {'Daily', 'Pages', 'Queries'}, 'clicks', 6),
+            ):
+                for view in views:
+                    matching = [r for r in rows if (r['requested_url'], r['source'], r['view']) == (url, source, view)]
+                    daily = {(r['start'], r['end']) for r in matching if r['report_granularity'] == 'daily'}
+                    self.assertEqual(daily, {(str(start), str(start)), (str(end), str(end))})
+                    overall, = [r for r in matching if r['report_granularity'] == 'total']
+                    self.assertEqual((overall['start'], overall['end']), (str(start), str(end)))
+                    if view == 'Daily':
+                        self.assertEqual(overall[metric], total)
 
     def test_gsc_camelcase_metadata_and_response_aggregation(self):
         s=MemoryStore();api=Mock()

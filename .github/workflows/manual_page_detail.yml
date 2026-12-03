@@ -28,7 +28,8 @@ on:
         options: [all, en, ar, ja, zh-tw, es, de, fr, it, pt]
         default: all
       url:
-        description: Exact iBoomto page URL
+        description: Exact iBoomto page URLs separated by commas
+        type: string
         required: true
       prefix:
         description: Optional path prefix
